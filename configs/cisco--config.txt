@@ -1,0 +1,1195 @@
+=== SOLUTION ARCHITECTURE BLUEPRINT ===
+
+Device Models and Roles:
+- Core Router 1: Cisco Catalyst 9600 Series (C9606R) - Primary core, L3 campus routing, OSPF/BGP, policy control, security
+- Core Router 2: Cisco Catalyst 9600 Series (C9606R) - Secondary core, L3 redundancy, high-availability, security
+- Distribution Switch 1: Cisco Catalyst 9500 Series (C9500-48Y4C) - Distribution L3/L2, VLAN aggregation, redundancy
+- Distribution Switch 2: Cisco Catalyst 9500 Series (C9500-48Y4C) - Distribution L3/L2, VLAN aggregation, redundancy
+- Access Switch 1: Cisco Catalyst 9300 Series (C9300-48P) - Dormitories, port security, NAC
+- Access Switch 2: Cisco Catalyst 9300 Series (C9300-48P) - Academic, faculty, library, admin, management
+- Security Firewall: Cisco Firepower 2140 (FP2140) - Segmentation/security, advanced firewall, IDS/IPS, monitoring
+
+Network Topology Description:
+- Dual-core routers provide high-availability L3 routing, with VRRP/HSRP, OSPF for internal dynamic routing, and eBGP to Internet/research networks.
+- Dual-distribution switches connect aggregation layers to access switches via 100Gbps fiber, forming two-tier collapsed backbone core design.
+- Access switches segmented by service (residential, academic, research, admin, guest) with strict VLANs, port security, 802.1X, DHCP snooping, dot1x, and RBAC.
+- Firewall sits between campus core and outside world, enforcing segmentation, deep inspection, threat detection, audit logging.
+- All sensitive networks/tags (research, admin, PHI, cardholder, lab) isolated by VLAN and L3 policies.
+- Centralized management and monitoring via out-of-band management VLAN, AAA integration, secure SSH, syslog/SNMP traps.
+
+CRITICAL P2P VALIDATION REQUIREMENTS:
+- All core/distribution P2P links use /30 from 10.10.255.0/24
+- Interface descriptions reference remote device and port
+- Trunking and VLANs strictly match on both ends
+- OSPF areas match for backbone and relevant subnets
+
+---
+
+=== DEVICE 1: CORE-ROUTER-1 (C9606R) ===
+! ===== SECTION: Basic Configuration =====
+hostname CORE-ROUTER-1
+ip domain-name campus.univ.edu
+no ip domain-lookup
+enable secret class_SuperSecure!
+username secadmin privilege 15 secret $1$randomsalt$QWERTYSampleHash!
+service password-encryption
+aaa new-model
+aaa authentication login default group radius local
+aaa authorization exec default group radius local
+aaa accounting exec default start-stop group radius
+aaa accounting commands 15 default start-stop group radius
+!
+clock timezone UTC 0
+service timestamps debug datetime msec
+service timestamps log datetime msec
+banner login ^
+WARNING! Authorized University Access Only.
+All activity is monitored and logged.
+^
+
+crypto key generate rsa modulus 4096
+ip ssh version 2
+ip ssh authentication-retries 3
+ip ssh timeout 60
+ip scp server enable
+
+ip tacacs source-interface Loopback0
+ip radius source-interface Loopback0
+
+logging buffered 65536 debug
+logging trap informational
+logging host 10.200.0.10
+logging source-interface Loopback0
+
+snmp-server community NOC-Campus-RO
+snmp-server contact netadmin@campus.univ.edu
+snmp-server location "Core Router 1, Data Center Main"
+snmp-server enable traps syslog
+snmp-server host 10.200.0.20 version 3 nocsec
+
+ntp server 10.200.0.1 prefer
+ntp server 10.160.1.10
+ntp source Loopback0
+
+! Enable NetFlow for traffic auditing
+flow exporter CAMPUS-NF-EXPORT
+ destination 10.200.0.30
+ source Loopback0
+ transport udp 2055
+ export-protocol netflow-v9
+
+flow monitor CAMPUS-MON
+ exporter CAMPUS-NF-EXPORT
+ cache timeout active 60
+ record netflow-original
+
+! ===== END SECTION =====
+
+! ===== SECTION: Interface Configuration =====
+interface Loopback0
+ description Management/Identity Routing
+ ip address 10.200.0.11 255.255.255.255
+
+interface Port-channel1
+ description Core-to-CORE-ROUTER-2 -- 100Gbps Bundle
+ no switchport
+ ip address 10.10.255.1 255.255.255.252
+ ip ospf network point-to-point
+
+interface TenGigabitEthernet1/1/1
+ description Link to CORE-ROUTER-2 Ten1/1/1 (P-Ch1)
+ channel-group 1 mode active
+
+interface TenGigabitEthernet1/1/2
+ description Link to CORE-ROUTER-2 Ten1/1/2 (P-Ch1)
+ channel-group 1 mode active
+
+interface Port-channel2
+ description To DISTR-SW1 (P2P-10.10.255.5/30)
+ no switchport
+ ip address 10.10.255.5 255.255.255.252
+ ip ospf network point-to-point
+
+interface FortyGigabitEthernet1/2/1
+ description To DISTR-SW1 Forty1/2/1 (P-Ch2)
+ channel-group 2 mode active
+
+interface Port-channel3
+ description To DISTR-SW2 (P2P-10.10.255.9/30)
+ no switchport
+ ip address 10.10.255.9 255.255.255.252
+ ip ospf network point-to-point
+
+interface FortyGigabitEthernet1/2/2
+ description To DISTR-SW2 Forty1/2/2 (P-Ch3)
+ channel-group 3 mode active
+
+! Routed SVIs for inter-VLAN default gateways
+interface Vlan100
+ description Student Residential Default GW
+ ip address 10.100.0.1 255.255.0.0
+ ip ospf 1 area 0
+
+interface Vlan110
+ description Academic Networks Default GW
+ ip address 10.110.0.1 255.255.0.0
+ ip ospf 1 area 0
+
+interface Vlan120
+ description Faculty & Research Default GW
+ ip address 10.120.0.1 255.255.0.0
+ ip ospf 1 area 0
+
+interface Vlan130
+ description Admin Systems Default GW
+ ip address 10.130.0.1 255.255.0.0
+ ip ospf 1 area 0
+
+interface Vlan140
+ description Guest & Conf Default GW
+ ip address 10.140.0.1 255.255.255.0
+ ip ospf 1 area 0
+
+interface Vlan150
+ description Campus Infrastructure GW
+ ip address 10.150.0.1 255.255.255.0
+ ip ospf 1 area 0
+
+interface Vlan160
+ description Library/Study Default GW
+ ip address 10.160.0.1 255.255.255.0
+ ip ospf 1 area 0
+
+interface Vlan200
+ description Management Network GW
+ ip address 10.200.0.1 255.255.255.0
+ ip ospf 1 area 0
+
+ip dhcp snooping vlan 100,110,120,130,140,150,160
+ip dhcp snooping
+
+! ===== END SECTION =====
+
+! ===== SECTION: Routing Protocols =====
+ip routing
+
+router ospf 1
+ router-id 10.200.0.11
+ passive-interface default
+ no passive-interface Port-channel1
+ no passive-interface Port-channel2
+ no passive-interface Port-channel3
+ no passive-interface Vlan100
+ no passive-interface Vlan110
+ no passive-interface Vlan120
+ no passive-interface Vlan130
+ no passive-interface Vlan140
+ no passive-interface Vlan150
+ no passive-interface Vlan160
+ no passive-interface Vlan200
+ log-adjacency-changes detail
+ bfd all-interfaces
+
+network 10.10.255.0 0.0.0.255 area 0
+network 10.100.0.0 0.0.255.255 area 0
+network 10.110.0.0 0.0.255.255 area 0
+network 10.120.0.0 0.0.255.255 area 0
+network 10.130.0.0 0.0.255.255 area 0
+network 10.140.0.0 0.0.0.255 area 0
+network 10.150.0.0 0.0.0.255 area 0
+network 10.160.0.0 0.0.0.255 area 0
+network 10.200.0.0 0.0.0.255 area 0
+
+! BGP for research/internet peering
+router bgp 65500
+ bgp log-neighbor-changes
+ bgp always-compare-med
+ address-family ipv4
+  network 10.100.0.0 mask 255.255.0.0
+  network 10.110.0.0 mask 255.255.0.0
+  network 10.120.0.0 mask 255.255.0.0
+  network 10.130.0.0 mask 255.255.0.0
+  network 10.140.0.0 mask 255.255.255.0
+  network 10.150.0.0 mask 255.255.255.0
+  network 10.160.0.0 mask 255.255.255.0
+  network 10.200.0.0 mask 255.255.255.0
+ neighbor 198.51.100.1 remote-as 65001
+ neighbor 198.51.100.1 description Internet Peering - ISP1
+ neighbor 203.0.113.2 remote-as 65010
+ neighbor 203.0.113.2 description Internet2/Research Peering
+  update-source Loopback0
+
+default metric 10000
+maximum-paths 4
+!
+! ===== END SECTION =====
+
+! ===== SECTION: Security & Management =====
+! AAA
+radius-server host 10.200.0.2 auth-port 1812 acct-port 1813 key SecretRADIUSKey
+ip access-list extended MGMT-IN
+ permit tcp 10.200.0.0 0.0.0.255 any eq 22
+ permit tcp 10.200.0.0 0.0.0.255 any eq 443
+ deny   ip any any log
+
+access-list 101 permit ip 10.100.0.0 0.0.255.255 any
+access-list 102 permit ip 10.110.0.0 0.0.255.255 any
+access-list 103 permit ip 10.120.0.0 0.0.255.255 any
+access-list 104 permit ip 10.130.0.0 0.0.255.255 any
+
+! Role-based CLI views
+parser view netadmin
+ secret 5 $1$randomhash$NetAdminHash!
+ commands exec include all show
+ commands exec include configure terminal
+ commands exec include all configure
+ commands configure include interface
+ commands configure include hostname
+
+! Enable port security and secure management
+ip ssh time-out 60
+ip ssh authentication-retries 3
+
+! Secure SVIs to only allow mgmt protocols from mgmt subnet
+interface Vlan200
+ ip access-group MGMT-IN in
+
+! Enable CPU protection
+control-plane
+ service-policy input CONTROL-PLANE-POLICY
+
+! SNMPv3 for secure monitoring
+snmp-server group NOC3 v3 priv read ALL write ALL
+snmp-server user nocadmin NOC3 v3 auth sha NetSecure! priv aes 256 ToughSecret!
+snmp-server view ALL iso included
+
+! Syslog with time-stamps & high-severity alerting
+logging facility local7
+
+! Enable advanced NetFlow on all Layer 3 interfaces
+interface Vlan100
+ ip flow monitor CAMPUS-MON input
+!
+interface Vlan110
+ ip flow monitor CAMPUS-MON input
+!
+interface Vlan120
+ ip flow monitor CAMPUS-MON input
+!
+interface Vlan130
+ ip flow monitor CAMPUS-MON input
+!
+interface Vlan200
+ ip flow monitor CAMPUS-MON input
+!
+interface Port-channel2
+ ip flow monitor CAMPUS-MON input
+!
+interface Port-channel3
+ ip flow monitor CAMPUS-MON input
+
+! Copy config
+do copy running-config startup-config
+! ===== END SECTION =====
+
+---
+=== DEVICE 2: CORE-ROUTER-2 (C9606R) ===
+! ===== SECTION: Basic Configuration =====
+hostname CORE-ROUTER-2
+ip domain-name campus.univ.edu
+no ip domain-lookup
+enable secret class_SuperSecure!
+username secadmin privilege 15 secret $1$randomsalt$QWERTYSampleHash2!
+service password-encryption
+aaa new-model
+aaa authentication login default group radius local
+aaa authorization exec default group radius local
+aaa accounting exec default start-stop group radius
+aaa accounting commands 15 default start-stop group radius
+!
+clock timezone UTC 0
+service timestamps debug datetime msec
+service timestamps log datetime msec
+banner login ^
+WARNING! Authorized University Access Only.
+All activity is monitored and logged.
+^
+
+crypto key generate rsa modulus 4096
+ip ssh version 2
+ip ssh authentication-retries 3
+ip ssh timeout 60
+ip scp server enable
+
+ip tacacs source-interface Loopback0
+ip radius source-interface Loopback0
+
+logging buffered 65536 debug
+logging trap informational
+logging host 10.200.0.10
+logging source-interface Loopback0
+
+snmp-server community NOC-Campus-RO2
+snmp-server contact netadmin@campus.univ.edu
+snmp-server location "Core Router 2, Data Center Backup"
+snmp-server enable traps syslog
+snmp-server host 10.200.0.20 version 3 nocsec
+
+ntp server 10.200.0.1 prefer
+ntp server 10.160.1.10
+ntp source Loopback0
+
+! Enable NetFlow for traffic auditing
+flow exporter CAMPUS-NF-EXPORT
+ destination 10.200.0.30
+ source Loopback0
+ transport udp 2055
+ export-protocol netflow-v9
+
+flow monitor CAMPUS-MON
+ exporter CAMPUS-NF-EXPORT
+ cache timeout active 60
+ record netflow-original
+! ===== END SECTION =====
+
+! ===== SECTION: Interface Configuration =====
+interface Loopback0
+ description Management/Identity Routing
+ ip address 10.200.0.12 255.255.255.255
+
+interface Port-channel1
+ description Core-to-CORE-ROUTER-1 -- 100Gbps Bundle
+ no switchport
+ ip address 10.10.255.2 255.255.255.252
+ ip ospf network point-to-point
+
+interface TenGigabitEthernet1/1/1
+ description Link to CORE-ROUTER-1 Ten1/1/1 (P-Ch1)
+ channel-group 1 mode active
+
+interface TenGigabitEthernet1/1/2
+ description Link to CORE-ROUTER-1 Ten1/1/2 (P-Ch1)
+ channel-group 1 mode active
+
+interface Port-channel2
+ description To DISTR-SW1 (P2P-10.10.255.13/30)
+ no switchport
+ ip address 10.10.255.13 255.255.255.252
+ ip ospf network point-to-point
+
+interface FortyGigabitEthernet1/2/3
+ description To DISTR-SW1 Forty1/2/3 (P-Ch2)
+ channel-group 2 mode active
+
+interface Port-channel3
+ description To DISTR-SW2 (P2P-10.10.255.17/30)
+ no switchport
+ ip address 10.10.255.17 255.255.255.252
+ ip ospf network point-to-point
+
+interface FortyGigabitEthernet1/2/4
+ description To DISTR-SW2 Forty1/2/4 (P-Ch3)
+ channel-group 3 mode active
+
+interface Vlan100
+ description Student Residential Default GW
+ ip address 10.100.0.2 255.255.0.0
+ ip ospf 1 area 0
+
+interface Vlan110
+ description Academic Networks Default GW
+ ip address 10.110.0.2 255.255.0.0
+ ip ospf 1 area 0
+
+interface Vlan120
+ description Faculty & Research Default GW
+ ip address 10.120.0.2 255.255.0.0
+ ip ospf 1 area 0
+
+interface Vlan130
+ description Admin Systems Default GW
+ ip address 10.130.0.2 255.255.0.0
+ ip ospf 1 area 0
+
+interface Vlan140
+ description Guest & Conf Default GW
+ ip address 10.140.0.2 255.255.255.0
+ ip ospf 1 area 0
+
+interface Vlan150
+ description Campus Infrastructure GW
+ ip address 10.150.0.2 255.255.255.0
+ ip ospf 1 area 0
+
+interface Vlan160
+ description Library/Study Default GW
+ ip address 10.160.0.2 255.255.255.0
+ ip ospf 1 area 0
+
+interface Vlan200
+ description Management Network GW
+ ip address 10.200.0.2 255.255.255.0
+ ip ospf 1 area 0
+
+ip dhcp snooping vlan 100,110,120,130,140,150,160
+ip dhcp snooping
+
+! ===== END SECTION =====
+
+! ===== SECTION: Routing Protocols =====
+ip routing
+
+router ospf 1
+ router-id 10.200.0.12
+ passive-interface default
+ no passive-interface Port-channel1
+ no passive-interface Port-channel2
+ no passive-interface Port-channel3
+ no passive-interface Vlan100
+ no passive-interface Vlan110
+ no passive-interface Vlan120
+ no passive-interface Vlan130
+ no passive-interface Vlan140
+ no passive-interface Vlan150
+ no passive-interface Vlan160
+ no passive-interface Vlan200
+ log-adjacency-changes detail
+ bfd all-interfaces
+
+network 10.10.255.0 0.0.0.255 area 0
+network 10.100.0.0 0.0.255.255 area 0
+network 10.110.0.0 0.0.255.255 area 0
+network 10.120.0.0 0.0.255.255 area 0
+network 10.130.0.0 0.0.255.255 area 0
+network 10.140.0.0 0.0.0.255 area 0
+network 10.150.0.0 0.0.0.255 area 0
+network 10.160.0.0 0.0.0.255 area 0
+network 10.200.0.0 0.0.0.255 area 0
+
+router bgp 65500
+ bgp log-neighbor-changes
+ address-family ipv4
+  network 10.100.0.0 mask 255.255.0.0
+  network 10.110.0.0 mask 255.255.0.0
+  network 10.120.0.0 mask 255.255.0.0
+  network 10.130.0.0 mask 255.255.0.0
+  network 10.140.0.0 mask 255.255.255.0
+  network 10.150.0.0 mask 255.255.255.0
+  network 10.160.0.0 mask 255.255.255.0
+  network 10.200.0.0 mask 255.255.255.0
+ neighbor 198.51.100.1 remote-as 65001
+ neighbor 103.0.113.2 remote-as 65010
+  update-source Loopback0
+!
+maximum-paths 4
+! ===== END SECTION =====
+
+! ===== SECTION: Security & Management =====
+radius-server host 10.200.0.2 auth-port 1812 acct-port 1813 key SecretRADIUSKey2
+
+ip access-list extended MGMT-IN
+ permit tcp 10.200.0.0 0.0.0.255 any eq 22
+ permit tcp 10.200.0.0 0.0.0.255 any eq 443
+ deny   ip any any log
+
+ip ssh time-out 60
+ip ssh authentication-retries 3
+
+interface Vlan200
+ ip access-group MGMT-IN in
+
+control-plane
+ service-policy input CONTROL-PLANE-POLICY
+
+snmp-server group NOC3 v3 priv read ALL write ALL
+snmp-server user nocadmin NOC3 v3 auth sha NetSecure2! priv aes 256 ToughSecret2!
+snmp-server view ALL iso included
+
+logging facility local7
+
+! Advanced NetFlow on all L3 interfaces
+interface Vlan100
+ ip flow monitor CAMPUS-MON input
+!
+interface Vlan110
+ ip flow monitor CAMPUS-MON input
+!
+interface Vlan120
+ ip flow monitor CAMPUS-MON input
+!
+interface Vlan130
+ ip flow monitor CAMPUS-MON input
+!
+interface Vlan200
+ ip flow monitor CAMPUS-MON input
+!
+interface Port-channel2
+ ip flow monitor CAMPUS-MON input
+!
+interface Port-channel3
+ ip flow monitor CAMPUS-MON input
+
+do copy running-config startup-config
+! ===== END SECTION =====
+
+---
+=== DEVICE 3: DISTR-SW1 (C9500-48Y4C) ===
+! ===== SECTION: Basic Configuration =====
+hostname DISTR-SW1
+ip domain-name campus.univ.edu
+no ip domain-lookup
+enable secret $1$longsalt$ABC12345Hash
+service password-encryption
+username distadmin privilege 15 secret DistAdm!234
+aaa new-model
+aaa authentication login default group radius local
+aaa authorization exec default group radius local
+aaa accounting exec default start-stop group radius
+
+clock timezone UTC 0
+service timestamps debug datetime msec
+service timestamps log datetime msec
+banner login ^
+Authorized University Distribution Switch
+^
+
+crypto key generate rsa modulus 4096
+ip ssh version 2
+ip ssh authentication-retries 3
+ip ssh timeout 60
+ip scp server enable
+
+snmp-server community DIST-SW-RO
+snmp-server location "Distr-SW1 Campus Distribution"
+snmp-server enable traps syslog
+snmp-server host 10.200.0.20 version 3 nocsec
+
+ntp server 10.200.0.1
+ntp server 10.160.1.10
+ntp source Loopback0
+! ===== END SECTION =====
+
+! ===== SECTION: VLAN & Trunking =====
+vlan 100
+ name Student-Residential
+vlan 110
+ name Academic
+vlan 120
+ name Faculty-Research
+vlan 130
+ name Admin
+vlan 140
+ name Guest-Conference
+vlan 150
+ name Campus-Infrastructure
+vlan 160
+ name Library-Study
+vlan 200
+ name Management
+
+interface range TenGigabitEthernet1/0/1-1/0/4
+ switchport mode trunk
+ switchport trunk allowed vlan 100,110,120,130,140,150,160,200
+ spanning-tree portfast trunk
+ spanning-tree bpduguard enable
+
+interface range FortyGigabitEthernet1/2/1-1/2/2
+ description To CORE Routers (Port-channels)
+ switchport mode trunk
+ switchport trunk allowed vlan 100,110,120,130,140,150,160,200
+ channel-group 1-2 mode active
+
+interface range FortyGigabitEthernet1/2/3
+ description To CORE-ROUTER-2 (Port-channel2)
+ switchport mode trunk
+ switchport trunk allowed vlan 100,110,120,130,140,150,160,200
+ channel-group 2 mode active
+
+spanning-tree mode rapid-pvst
+spanning-tree extend system-id
+spanning-tree vlan 100,110,120,130,140,150,160,200 root primary
+! ===== END SECTION =====
+
+! ===== SECTION: Interface Configuration =====
+interface Loopback0
+ description Distribution Switch 1 Management
+ ip address 10.200.0.21 255.255.255.255
+
+interface Port-channel1
+ description To CORE-ROUTER-1 (10.10.255.5/30)
+ switchport
+ switchport mode trunk
+
+interface Port-channel2
+ description To CORE-ROUTER-2 (10.10.255.13/30)
+ switchport
+ switchport mode trunk
+
+interface Port-channel11
+ description To ACCESS-SW1
+ switchport
+ switchport mode trunk
+ switchport trunk allowed vlan 100,200
+
+interface Port-channel12
+ description To ACCESS-SW2
+ switchport
+ switchport mode trunk
+ switchport trunk allowed vlan 110,120,130,140,150,160,200
+
+interface Vlan200
+ description Management SVI
+ ip address 10.200.0.21 255.255.255.0
+! ===== END SECTION =====
+
+! ===== SECTION: Layer 3 Routing =====
+ip routing
+
+router ospf 1
+ router-id 10.200.0.21
+ passive-interface default
+ no passive-interface Vlan200
+ no passive-interface Port-channel1
+ no passive-interface Port-channel2
+! OSPF area matches core
+ network 10.10.255.4 0.0.0.3 area 0
+ network 10.10.255.12 0.0.0.3 area 0
+ network 10.200.0.0 0.0.0.255 area 0
+!
+do copy running-config startup-config
+! ===== END SECTION =====
+
+---
+=== DEVICE 4: DISTR-SW2 (C9500-48Y4C) ===
+! ===== SECTION: Basic Configuration =====
+hostname DISTR-SW2
+ip domain-name campus.univ.edu
+no ip domain-lookup
+enable secret $1$longsalt$DEF6789Hash
+service password-encryption
+username distadmin privilege 15 secret DistAdm!567
+aaa new-model
+aaa authentication login default group radius local
+aaa authorization exec default group radius local
+
+clock timezone UTC 0
+banner login ^
+Authorized Distribution Switch 2
+^
+
+crypto key generate rsa modulus 4096
+ip ssh version 2
+ip ssh authentication-retries 3
+ip ssh timeout 60
+ip scp server enable
+
+snmp-server community DIST-SW2-RO
+snmp-server location "Distr-SW2 Distribution, West Campus"
+snmp-server enable traps syslog
+snmp-server host 10.200.0.20 version 3 nocsec
+
+ntp server 10.200.0.1
+ntp source Loopback0
+! ===== END SECTION =====
+
+! ===== SECTION: VLAN & Trunking =====
+vlan 100
+ name Student-Residential
+vlan 110
+ name Academic
+vlan 120
+ name Faculty-Research
+vlan 130
+ name Admin
+vlan 140
+ name Guest-Conference
+vlan 150
+ name Campus-Infrastructure
+vlan 160
+ name Library-Study
+vlan 200
+ name Management
+
+interface range TenGigabitEthernet1/0/1-1/0/4
+ switchport mode trunk
+ switchport trunk allowed vlan 100,110,120,130,140,150,160,200
+ spanning-tree portfast trunk
+ spanning-tree bpduguard enable
+
+interface range FortyGigabitEthernet1/2/1-1/2/2
+ description To CORE Routers (Port-channels)
+ switchport mode trunk
+ switchport trunk allowed vlan 100,110,120,130,140,150,160,200
+ channel-group 1-2 mode active
+
+interface range FortyGigabitEthernet1/2/3
+ description To CORE-ROUTER-2 (Port-channel3)
+ switchport mode trunk
+ switchport trunk allowed vlan 100,110,120,130,140,150,160,200
+ channel-group 3 mode active
+
+spanning-tree mode rapid-pvst
+spanning-tree extend system-id
+spanning-tree vlan 100,110,120,130,140,150,160,200 root secondary
+! ===== END SECTION =====
+
+! ===== SECTION: Interface Configuration =====
+interface Loopback0
+ description Distribution Switch 2 Management
+ ip address 10.200.0.22 255.255.255.255
+
+interface Port-channel1
+ description To CORE-ROUTER-1 (10.10.255.9/30)
+ switchport
+ switchport mode trunk
+
+interface Port-channel3
+ description To CORE-ROUTER-2 (10.10.255.17/30)
+ switchport
+ switchport mode trunk
+
+interface Port-channel13
+ description To ACCESS-SW1
+ switchport
+ switchport mode trunk
+ switchport trunk allowed vlan 100,200
+
+interface Port-channel14
+ description To ACCESS-SW2
+ switchport
+ switchport mode trunk
+ switchport trunk allowed vlan 110,120,130,140,150,160,200
+
+interface Vlan200
+ description Management SVI
+ ip address 10.200.0.22 255.255.255.0
+! ===== END SECTION =====
+
+! ===== SECTION: Layer 3 Routing =====
+ip routing
+
+router ospf 1
+ router-id 10.200.0.22
+ passive-interface default
+ no passive-interface Vlan200
+ no passive-interface Port-channel1
+ no passive-interface Port-channel3
+
+network 10.10.255.8 0.0.0.3 area 0
+network 10.10.255.16 0.0.0.3 area 0
+network 10.200.0.0 0.0.0.255 area 0
+!
+do copy running-config startup-config
+! ===== END SECTION =====
+
+---
+=== DEVICE 5: ACCESS-SW1 (C9300-48P) ===
+! ===== SECTION: Basic Configuration =====
+hostname ACCESS-SW1
+ip domain-name campus.univ.edu
+no ip domain-lookup
+enable secret $1$acces3#QWEpass
+service password-encryption
+username accadmin privilege 15 secret Acc3ssC@mpus
+aaa new-model
+aaa authentication login default group radius local
+aaa authorization exec default group radius local
+
+clock timezone UTC 0
+banner login ^
+Student Dormitory Network Access Switch 1
+^
+
+crypto key generate rsa modulus 4096
+ip ssh version 2
+ip ssh authentication-retries 3
+ip ssh timeout 60
+ip scp server enable
+
+snmp-server community ACCESS-SW1-RO
+snmp-server location "Access Switch 1: Student Dormitories"
+snmp-server enable traps syslog
+snmp-server host 10.200.0.20 version 3 nocsec
+
+ntp server 10.200.0.1
+ntp source Vlan200
+! ===== END SECTION =====
+
+! ===== SECTION: VLAN & Trunking =====
+vlan 100
+ name Student-Residential
+vlan 200
+ name Management
+
+interface range GigabitEthernet1/0/1-1/0/24
+ description Dormitory Student Device Port
+ switchport access vlan 100
+ switchport mode access
+ spanning-tree portfast
+ bpduguard enable
+ switchport port-security
+ switchport port-security maximum 2
+ switchport port-security mac-address sticky
+ switchport port-security violation restrict
+
+interface range GigabitEthernet1/0/25-1/0/28
+ description Dormitory Game & Media Port
+ switchport access vlan 100
+ switchport mode access
+ switchport port-security
+ switchport port-security maximum 2
+ switchport port-security violation restrict
+
+interface range GigabitEthernet1/0/41-1/0/44
+ description Dormitory Guest Wi-Fi
+ switchport access vlan 100
+ switchport mode access
+ switchport port-security maximum 5
+ switchport port-security violation restrict
+
+interface Vlan200
+ description Access Switch 1 Management
+ ip address 10.200.0.31 255.255.255.0
+! ===== END SECTION =====
+
+! ===== SECTION: Interface Configuration =====
+interface Port-channel11
+ description To DISTR-SW1
+ switchport mode trunk
+ switchport trunk allowed vlan 100,200
+
+interface Port-channel13
+ description To DISTR-SW2
+ switchport mode trunk
+ switchport trunk allowed vlan 100,200
+
+ip dhcp snooping vlan 100
+ip dhcp snooping
+
+dot1x system-auth-control
+interface range GigabitEthernet1/0/1-1/0/44
+ authentication port-control auto
+ mab
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+
+errdisable recovery cause bpduguard
+
+! ===== END SECTION =====
+
+! ===== SECTION: Security & Management =====
+ip access-list extended MGMT-IN
+ permit tcp 10.200.0.0 0.0.0.255 any eq 22
+ deny   ip any any log
+
+interface Vlan200
+ ip access-group MGMT-IN in
+
+ip ssh time-out 60
+ip ssh authentication-retries 3
+
+do copy running-config startup-config
+! ===== END SECTION =====
+
+---
+=== DEVICE 6: ACCESS-SW2 (C9300-48P) ===
+! ===== SECTION: Basic Configuration =====
+hostname ACCESS-SW2
+ip domain-name campus.univ.edu
+no ip domain-lookup
+enable secret $1$acces2#RWEpass
+service password-encryption
+username accadmin privilege 15 secret Acc3ssC@mpus2
+aaa new-model
+aaa authentication login default group radius local
+aaa authorization exec default group radius local
+
+clock timezone UTC 0
+banner login ^
+Academic-Faculty-Admin-Library Access Switch 2
+^
+
+crypto key generate rsa modulus 4096
+ip ssh version 2
+ip ssh authentication-retries 3
+ip ssh timeout 60
+ip scp server enable
+
+snmp-server community ACCESS-SW2-RO
+snmp-server location "Access Switch 2: Academic/Research/Admin"
+snmp-server enable traps syslog
+snmp-server host 10.200.0.20 version 3 nocsec
+
+ntp server 10.200.0.1
+ntp source Vlan200
+! ===== END SECTION =====
+
+! ===== SECTION: VLAN & Trunking =====
+vlan 110
+ name Academic
+vlan 120
+ name Faculty-Research
+vlan 130
+ name Admin
+vlan 140
+ name Guest-Conference
+vlan 150
+ name Campus-Infrastructure
+vlan 160
+ name Library-Study
+vlan 200
+ name Management
+
+interface range GigabitEthernet1/0/1-1/0/8
+ description Academic Classroom Port
+ switchport access vlan 110
+ switchport mode access
+ switchport port-security
+ switchport port-security mac-address sticky
+ switchport port-security maximum 2
+ switchport port-security violation restrict
+ spanning-tree portfast
+
+interface range GigabitEthernet1/0/9-1/0/12
+ description Research Faculty Port
+ switchport access vlan 120
+ switchport mode access
+ switchport port-security maximum 2
+ switchport port-security violation restrict
+
+interface range GigabitEthernet1/0/13-1/0/20
+ description Admin Office Port
+ switchport access vlan 130
+ switchport mode access
+ switchport port-security maximum 2
+ switchport port-security violation restrict
+
+interface range GigabitEthernet1/0/21-1/0/32
+ description Library & Study Port
+ switchport access vlan 160
+ switchport mode access
+ switchport port-security maximum 2
+ switchport port-security violation restrict
+
+interface range GigabitEthernet1/0/33-1/0/36
+ description Infrastructure Camera/Sensor
+ switchport access vlan 150
+ switchport mode access
+ switchport port-security maximum 2
+ switchport port-security violation restrict
+
+interface range GigabitEthernet1/0/37-1/0/44
+ description Guest Conf Room/Wi-Fi
+ switchport access vlan 140
+ switchport mode access
+ switchport port-security maximum 5
+ switchport port-security violation restrict
+
+interface Vlan200
+ description Access Switch 2 Management
+ ip address 10.200.0.32 255.255.255.0
+! ===== END SECTION =====
+
+! ===== SECTION: Interface Configuration =====
+interface Port-channel12
+ description To DISTR-SW1
+ switchport mode trunk
+ switchport trunk allowed vlan 110,120,130,140,150,160,200
+
+interface Port-channel14
+ description To DISTR-SW2
+ switchport mode trunk
+ switchport trunk allowed vlan 110,120,130,140,150,160,200
+
+ip dhcp snooping vlan 110,120,130,140,150,160
+ip dhcp snooping
+
+dot1x system-auth-control
+interface range GigabitEthernet1/0/1-1/0/44
+ authentication port-control auto
+ mab
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+
+errdisable recovery cause bpduguard
+! ===== END SECTION =====
+
+! ===== SECTION: Security & Management =====
+ip access-list extended MGMT-IN
+ permit tcp 10.200.0.0 0.0.0.255 any eq 22
+ deny   ip any any log
+
+interface Vlan200
+ ip access-group MGMT-IN in
+
+ip ssh time-out 60
+ip ssh authentication-retries 3
+
+do copy running-config startup-config
+! ===== END SECTION =====
+
+---
+=== DEVICE 7: CAMPUS-FIREWALL (FP2140) ===
+! ===== SECTION: Basic Configuration =====
+hostname CAMPUS-FIREWALL
+!
+interface Management0
+ description OOB Management to NOC
+ nameif mgmt
+ security-level 100
+ ip address 10.200.0.41 255.255.255.0
+
+! Firewall SVIs for all major VLANs
+interface Vlan100
+ nameif student
+ security-level 30
+ ip address 10.100.254.254 255.255.0.0
+
+interface Vlan110
+ nameif academic
+ security-level 40
+ ip address 10.110.254.254 255.255.0.0
+
+interface Vlan120
+ nameif research
+ security-level 50
+ ip address 10.120.254.254 255.255.0.0
+
+interface Vlan130
+ nameif admin
+ security-level 60
+ ip address 10.130.254.254 255.255.0.0
+
+interface Vlan140
+ nameif guest
+ security-level 20
+ ip address 10.140.0.254 255.255.255.0
+
+interface Vlan150
+ nameif infra
+ security-level 70
+ ip address 10.150.0.254 255.255.255.0
+
+interface Vlan160
+ nameif library
+ security-level 35
+ ip address 10.160.0.254 255.255.255.0
+
+interface Vlan200
+ nameif management
+ security-level 100
+ ip address 10.200.0.254 255.255.255.0
+
+! ===== END SECTION =====
+
+! ===== SECTION: Security Policies =====
+access-list default_permit extended permit ip any any
+
+! Student/Guest Internet ONLY, no inward access
+access-list student_access extended deny ip any 10.100.0.0 255.255.0.0
+access-list student_access extended permit ip any any
+
+! Admin/Research strict controls
+access-list research_admin extended permit ip 10.120.0.0 255.255.0.0 10.130.0.0 255.255.0.0
+access-list research_admin extended permit ip 10.130.0.0 255.255.0.0 10.120.0.0 255.255.0.0
+access-list research_admin extended deny ip any any log
+
+! Guests can only reach internet & guest VLAN
+access-list guest_access extended permit ip 10.140.0.0 255.255.255.0 any
+access-list guest_access extended deny ip any any log
+
+! Enable stateful inspection
+class-map inspection_default
+ match default-inspection-traffic
+policy-map global_policy
+ class inspection_default
+  inspect dns
+  inspect ftp
+  inspect http
+  inspect https
+  inspect icmp
+
+service-policy global_policy global
+
+! Enable threat detection
+threat-detection basic-threat
+threat-detection statistics access-list
+threat-detection rate syn-attack
+
+! Enable IPS for research/admin
+ips enable
+ips auto-update
+
+! ===== END SECTION =====
+
+! ===== SECTION: Logging & Monitoring =====
+logging enable
+logging buffer-size 1048576
+logging trap warnings
+logging host management 10.200.0.10
+logging host management 10.200.0.20
+logging timestamp
+logging facility local7
+
+aaa-server Radius protocol radius
+aaa-server Radius (management) host 10.200.0.2
+ key UniversityRADIUS
+
+aaa authentication ssh console Radius LOCAL
+
+username secfwadmin password SecureF1rewall! privilege 15
+
+snmp-server host 10.200.0.20 community secfw-NOC
+snmp-server enable traps
+
+! ===== END SECTION =====
+
+! ===== SECTION: Compliance & Hardening =====
+ssh key-exchange group dh-group14-sha256
+ssh version 2
+ssh timeout 60
+
+crypto ipsec ikev2 policy 1
+ encryption aes-256
+ integrity sha256
+ group 14
+ prf sha256
+ lifetime seconds 86400
+
+! Compliance: PCI/HIPAA logging, role/policy separation, strict VLAN tag routing
+! ===== END SECTION =====
+
+do copy running-config startup-config
+
+---
+
+=== DEPLOYMENT RECOMMENDATIONS ===
+
+Installation Sequence:
+1. Deploy and configure core routers (CORE-ROUTER-1, CORE-ROUTER-2). Bring up all OSPF P2P links, SVIs, and initial routes.
+2. Bring up distribution switches (DISTR-SW1, DISTR-SW2), provision all VLANs, trunks, and assign OSPF neighbors.
+3. Deploy access switches (ACCESS-SW1, ACCESS-SW2), configure VLANs, port security, enable access port authentication.
+4. Deploy firewall (CAMPUS-FIREWALL), provision SVIs/subinterfaces, establish firewall rules, logging, and AAA.
+5. Connect devices via validated fiber interlinks, verify trunk consistency and OSPF area matches.
+6. Enable campus-wide AAA, SNMP, NetFlow, syslog, and monitoring integrations.
+
+Verification Procedures:
+- show ip ospf neighbor (check all inter-router adjacencies)
+- show interfaces trunk (validate VLANs/trunking on all trunks)
+- show vlan brief (VLAN assignment and SVI IPs)
+- show spanning-tree (ensure proper root, no loops)
+- show running-config (compare all interface/bundle configs)
+- show standby/ show vrrp (if HSRP/VRRP used)
+- show port-security address (end-host registration)
+- show access-lists (firewall policy)
+- show logging / show snmp (management/alerting status)
+- Test end-to-end IP connectivity: PC in each VLAN ping SVI, cross-VLAN as per policy
+- Validate AAA login, SSH, and authorized network access
+
+=== DEPLOYMENT SUCCESS CRITERIA ===
+
+✓ CONNECTIVITY: All VLANs have gateway reachability; P2P core links are up; Trunk links pass all permitted VLANs  
+✓ ROUTING: OSPF neighbors are established across all P2P links; BGP sessions to ISP and research peers are up; SVI IPs propagate  
+✓ SECURITY: Network access adheres to RBAC and ACL; port security and dot1x enforce per device policy; AAA and logging active; firewall policy enforced  
+✓ MANAGEMENT: SNMP, NetFlow, syslog, and AAA all point to designated management hosts; OOB management VLAN accessible to NOC/admins only  
+✓ REDUNDANCY: Link/box failover triggers without service loss; HSRP/VRRP/OSPF ECMP; dual links validated on failure scenarios
